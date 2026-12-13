@@ -13,9 +13,29 @@ final class NameParser {
     static String comparable(String s){return java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT).replace("&"," and ").replaceAll("['’]","").replaceAll("[^\\p{L}\\p{N}]+"," ").trim();}
     static String compact(String s){return comparable(s).replace(" ","");}
     static String withoutArticle(String s){return comparable(s).replaceFirst("^(?:the|a|an) ","").replaceFirst(",? (?:the|a|an)$","");}
-    static java.util.List<String> queries(String title){java.util.LinkedHashSet<String> q=new java.util.LinkedHashSet<>();q.add(title);String stripped=title.replaceFirst("(?i)\\s+(?:US|UK|AU|CA|NZ)$","").trim();if(!stripped.isEmpty())q.add(stripped);q.add(wordsToNumbers(title));String article=title.replaceFirst("(?i)^(.+),\\s*(The|A|An)$","$2 $1");q.add(article);q.add(title.replace('&',' ').replaceAll("\\s+"," ").trim());return new java.util.ArrayList<>(q);}
+    static java.util.List<String> queries(String title){java.util.LinkedHashSet<String> q=new java.util.LinkedHashSet<>();q.add(title);String stripped=title.replaceFirst("(?i)\\s+(?:US|UK|AU|CA|NZ)$","").trim();if(!stripped.isEmpty())q.add(stripped);q.add(wordsToNumbers(title));String article=title.replaceFirst("(?i)^(.+),\\s*(The|A|An)$","$2 $1");q.add(article);q.add(title.replace('&',' ').replaceAll("\\s+"," ").trim());String[] tokens=comparable(title).split(" ");if(tokens.length>=3){q.add(String.join(" ",java.util.Arrays.copyOfRange(tokens,1,tokens.length)));q.add(String.join(" ",java.util.Arrays.copyOfRange(tokens,0,tokens.length-1)));}q.remove("");return new java.util.ArrayList<>(q);}
     static String wordsToNumbers(String s){String out=comparable(s);String[] words={"zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"};for(int i=0;i<words.length;i++)out=out.replaceAll("\\b"+words[i]+"\\b",String.valueOf(i<20?i:20+(i-20)*10));return out;}
     static int similarity(String input,String candidate){String x=comparable(input),y=comparable(candidate);if(x.isEmpty()||y.isEmpty())return 0;if(x.equals(y))return 100;if(compact(x).equals(compact(y)))return 97;if(withoutArticle(x).equals(withoutArticle(y)))return 94;if(wordsToNumbers(x).equals(wordsToNumbers(y)))return 96;return 0;}
+    static int approximate(String input,String candidate){
+        int exact=similarity(input,candidate);if(exact>0)return exact;
+        String x=withoutArticle(wordsToNumbers(input)),y=withoutArticle(wordsToNumbers(candidate));
+        if(x.isEmpty()||y.isEmpty())return 0;
+        String small=x.length()<=y.length()?x:y,large=x.length()<=y.length()?y:x;
+        String[] words=small.split(" "),longWords=large.split(" ");
+        if(words.length>=2&&small.length()>=7&&longWords.length<=words.length+5){
+            if((" "+large+" ").contains(" "+small+" ")){
+                // Do not mistake a numbered sequel for its predecessor.
+                String extra=(" "+large+" ").replace(" "+small+" "," ").trim();
+                if(!extra.matches(".*\\b(?:[0-9]+|ii|iii|iv|vi|vii|viii|ix|x)\\b.*"))return 80+Math.min(6,words.length);
+            }
+        }
+        if(x.length()>=8&&y.length()>=8&&x.split(" ").length==y.split(" ").length){
+            int distance=editDistance(x,y);
+            if(distance<=1||distance<=2&&Math.max(x.length(),y.length())>=16)return 80;
+        }
+        return 0;
+    }
+    static int editDistance(String a,String b){int[] old=new int[b.length()+1];for(int j=0;j<old.length;j++)old[j]=j;for(int i=1;i<=a.length();i++){int[] next=new int[b.length()+1];next[0]=i;for(int j=1;j<next.length;j++)next[j]=Math.min(Math.min(next[j-1]+1,old[j]+1),old[j-1]+(a.charAt(i-1)==b.charAt(j-1)?0:1));old=next;}return old[b.length()];}
     static final class Parsed {
         String title, year; int season, episode; boolean tv;
         String key(){return (tv?"tv:":"movie:")+norm(title)+":"+year;}

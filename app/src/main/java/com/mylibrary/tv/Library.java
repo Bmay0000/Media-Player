@@ -11,7 +11,7 @@ import java.net.*;
 import java.util.*;
 
 final class Library extends SQLiteOpenHelper {
-    final Context ctx; final File artwork; String lastArtIssue="";
+    final Context ctx; final File artwork; String lastArtIssue="",lastMatchIssue="";
     Library(Context c){super(c,"library.db",null,1);ctx=c.getApplicationContext();artwork=new File(ctx.getFilesDir(),"artwork");artwork.mkdirs();setWriteAheadLoggingEnabled(true);}
     @Override public void onCreate(SQLiteDatabase d){
         d.execSQL("CREATE TABLE sources(id TEXT PRIMARY KEY,label TEXT NOT NULL,kind TEXT NOT NULL)");
@@ -63,12 +63,12 @@ final class Library extends SQLiteOpenHelper {
             d.setTransactionSuccessful();status.update(found.size()+" files found · "+added+" new");
         }finally{d.endTransaction();}
     }
-    List<Item> pending(boolean retry){List<Item> all=titles("f.available=1",null,"f.added",0);List<Item> out=new ArrayList<>();for(Item i:all)if(i.status.isEmpty()||retry&&(!i.status.equals("matched")||!validArt(i.poster)||!validArt(i.backdrop)))out.add(i);Collections.sort(out,(x,y)->Integer.compare(repairPriority(x),repairPriority(y)));return out;}
+    List<Item> pending(boolean retry){List<Item> all=titles("f.available=1",null,"f.added",0);List<Item> out=new ArrayList<>();for(Item i:all)if(i.status.isEmpty()||retry&&((!i.status.equals("matched")&&!i.status.equals("provisional"))||!validArt(i.poster)||!validArt(i.backdrop)))out.add(i);Collections.sort(out,(x,y)->Integer.compare(repairPriority(x),repairPriority(y)));return out;}
     int repairPriority(Item i){return !validArt(i.poster)&&!validArt(i.backdrop)?0:1;}
     boolean validArt(String p){return p!=null&&!p.isEmpty()&&new File(p).isFile()&&new File(p).length()>0;}
     String safeImage(String path,String size){try{return image(path,size);}catch(Exception e){lastArtIssue=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();return "";}}
     String alternativeArt(Item i,int id,String kind,String size){try{JSONObject data=api((i.tv?"tv/":"movie/")+id+"/images?include_image_language=en,null");JSONArray list=data.optJSONArray(kind);if(list!=null)for(int n=0;n<Math.min(3,list.length());n++){JSONObject img=list.optJSONObject(n);if(img==null)continue;String p=safeImage(img.optString("file_path"),size);if(!p.isEmpty())return p;}}catch(Exception ignored){}return "";}
-    String metadataSummary(){List<Item> all=titles("f.available=1",null,"f.added",0);int matched=0,art=0;for(Item i:all){if(i.tmdb>0)matched++;if(validArt(i.poster)||validArt(i.backdrop))art++;}return matched+"/"+all.size()+" matched · "+art+" with artwork";}
+    String metadataSummary(){List<Item> all=titles("f.available=1",null,"f.added",0);int matched=0,art=0,review=0;for(Item i:all){if(i.tmdb>0)matched++;if(i.status.equals("provisional"))review++;if(validArt(i.poster)||validArt(i.backdrop))art++;}return matched+"/"+all.size()+" matched · "+art+" with artwork"+(review>0?" · "+review+" suggested matches":"");}
 
     void saveMatch(Item i,JSONObject obj,boolean manual)throws Exception{ContentValues v=new ContentValues();v.put("key",i.key);v.put("tmdb",obj.optInt("id"));v.put("title",obj.optString(i.tv?"name":"title",i.title));String date=obj.optString(i.tv?"first_air_date":"release_date","");v.put("year",date.length()>=4?date.substring(0,4):i.year);v.put("overview",obj.optString("overview"));String poster=validArt(i.poster)&&i.tmdb==obj.optInt("id")?i.poster:safeImage(obj.optString("poster_path"),"w342");String backdrop=validArt(i.backdrop)&&i.tmdb==obj.optInt("id")?i.backdrop:safeImage(obj.optString("backdrop_path"),"w780");if(poster.isEmpty())poster=alternativeArt(i,obj.optInt("id"),"posters","w342");if(backdrop.isEmpty())backdrop=alternativeArt(i,obj.optInt("id"),"backdrops","w780");v.put("poster",poster);v.put("backdrop",backdrop);JSONArray g=obj.optJSONArray("genres");List<String> names=new ArrayList<>();if(g!=null)for(int x=0;x<g.length();x++)names.add(g.getJSONObject(x).optString("name"));v.put("genres",android.text.TextUtils.join(" • ",names));v.put("rating",obj.optDouble("vote_average",0)>0?String.format(Locale.US,"%.1f",obj.optDouble("vote_average")):"");v.put("status","matched");v.put("manual",manual?1:0);getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
     void unmatched(Item i){ContentValues v=new ContentValues();v.put("key",i.key);v.put("status","unmatched");getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
@@ -119,38 +119,57 @@ final class Library extends SQLiteOpenHelper {
         return a>=100&&a>=Math.max(1,b)*3L&&prominence(first)-prominence(second)>=1.0;
     }
     void identify(Item i)throws Exception{
-        lastArtIssue="";
+        lastArtIssue="";lastMatchIssue="";
         if(i.tmdb>0){match(i,i.tmdb,false);return;}
         Map<Integer,Candidate> candidates=new HashMap<>();
+        int queries=0;
         for(String q:NameParser.queries(i.title)){
-            if(q.trim().isEmpty())continue;
+            if(q.trim().isEmpty()||++queries>5)continue;
+            boolean strong=false;
             for(int pass=0;pass<(i.year.isEmpty()?1:2);pass++){
                 JSONArray results=search(i,q,pass==0);
                 if(results==null)continue;
-                for(int n=0;n<Math.min(20,results.length());n++){
+                for(int n=0;n<Math.min(40,results.length());n++){
                     JSONObject x=results.getJSONObject(n);int id=x.optInt("id");if(id<=0)continue;
                     String title=x.optString(i.tv?"name":"title"),original=x.optString(i.tv?"original_name":"original_title"),date=x.optString(i.tv?"first_air_date":"release_date");
-                    int sim=Math.max(NameParser.similarity(q,title),NameParser.similarity(q,original));if(sim<94)continue;
-                    int score=sim-(q.equals(i.title)?0:8);
-                    if(!i.year.isEmpty()){if(date.startsWith(i.year))score+=30;else continue;}
+                    int sim=Math.max(NameParser.approximate(i.title,title),NameParser.approximate(i.title,original));
+                    // Regional suffixes are common in series filenames; allow only exact cleaned matches.
+                    if(sim==0&&i.tv&&i.title.matches("(?i).*\\s+(US|UK|AU|CA|NZ)$"))sim=Math.max(NameParser.similarity(q,title),NameParser.similarity(q,original))-5;
+                    if(sim<80)continue;
+                    if(!i.year.isEmpty()&&!date.startsWith(i.year))continue;
+                    if(sim<94&&x.optInt("vote_count")<25)continue;
+                    int score=sim+(!i.year.isEmpty()?30:0);
                     Candidate prev=candidates.get(id);if(prev==null||prev.score<score)candidates.put(id,new Candidate(x,score));
+                    if(sim>=94)strong=true;
                 }
-                if(!candidates.isEmpty()&&!i.year.isEmpty())break;
+                if(strong)break;
             }
-            if(!candidates.isEmpty())break;
+            if(strong)break;
         }
         List<Candidate> ranked=new ArrayList<>(candidates.values());
         ranked.sort((x,y)->{int c=Integer.compare(y.score,x.score);return c!=0?c:Double.compare(prominence(y.data),prominence(x.data));});
-        if(ranked.isEmpty()){unmatched(i);return;}
+        if(ranked.isEmpty()){lastMatchIssue="No sufficiently close search result";unmatched(i);return;}
         Candidate best=ranked.get(0);
-        if(ranked.size()>1){Candidate second=ranked.get(1);if(best.score==second.score&&!clearlyDominant(best.data,second.data)){unmatched(i);return;}}
-        match(i,best.data.optInt("id"),false);
+        int baseScore=best.score-(i.year.isEmpty()?0:30);
+        boolean uncertain=baseScore<94;
+        if(ranked.size()>1){Candidate second=ranked.get(1);
+            if(best.score==second.score&&!clearlyDominant(best.data,second.data))uncertain=true;
+            // Two similarly named obscure titles remain unresolved rather than guessing.
+            if(baseScore<94&&second.score>=best.score-2&&!clearlyDominant(best.data,second.data)){lastMatchIssue="Competing partial matches";unmatched(i);return;}
+        }
+        matchInternal(i,best.data.optInt("id"),false,uncertain);
+        if(uncertain)lastMatchIssue="Suggested match: "+best.data.optString(i.tv?"name":"title")+" ("+best.data.optString(i.tv?"first_air_date":"release_date")+")";
     }
     void match(Item i,int id,boolean manual)throws Exception{
+        matchInternal(i,id,manual,!manual&&i.status.equals("provisional"));
+    }
+    void matchInternal(Item i,int id,boolean manual,boolean uncertain)throws Exception{
         JSONObject x=api((i.tv?"tv/":"movie/")+id+"?language=en-US");
         boolean priorManual=false;try(Cursor c=getReadableDatabase().rawQuery("SELECT manual FROM matches WHERE key=?",new String[]{i.key})){priorManual=c.moveToFirst()&&c.getInt(0)!=0;}
         saveMatch(i,x,manual||priorManual);
+        if(uncertain&&!manual&&!priorManual){ContentValues v=new ContentValues();v.put("status","provisional");getWritableDatabase().update("matches",v,"key=?",new String[]{i.key});}
     }
+    void confirmMatch(Item i){ContentValues v=new ContentValues();v.put("status","matched");v.put("manual",1);getWritableDatabase().update("matches",v,"key=?",new String[]{i.key});}
     String image(String path,String size)throws Exception{if(path==null||path.isEmpty()||path.equals("null")||!path.matches("/[A-Za-z0-9_.-]+"))return "";File dest=new File(artwork,size+"_"+path.substring(1));if(dest.isFile()&&dest.length()>0)return dest.getAbsolutePath();File tmp=new File(dest.getPath()+".tmp");HttpURLConnection c=(HttpURLConnection)new URL("https://image.tmdb.org/t/p/"+size+path).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(15000);try{int code=c.getResponseCode();if(code==404)return "";if(code!=200)throw new IOException("Artwork HTTP "+code);try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(tmp)){copy(in,out,16*1024*1024);}if(!tmp.renameTo(dest))throw new IOException("Cannot save artwork (check device free space)");return dest.getAbsolutePath();}finally{c.disconnect();tmp.delete();}}
     static void copy(InputStream in,OutputStream out,int max)throws IOException{byte[] b=new byte[8192];int n,total=0;while((n=in.read(b))!=-1){total+=n;if(total>max)throw new IOException("Response too large");out.write(b,0,n);}}
     void fetchSeasons(Status status)throws Exception{
