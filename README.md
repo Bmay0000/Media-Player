@@ -58,7 +58,13 @@ The output is app/build/outputs/apk/debug/app-debug.apk. No Gradle wrapper is bu
 
 ## Signing and updates
 
-CI debug APKs may be signed with different keys on subsequent runs unless a persistent key is configured. Android requires the same signing key for in-place updates. Generate a standard Android debug keystore once (alias androiddebugkey, store/key password android) or use an existing ~/.android/debug.keystore. Store its base64 contents as the repository's Actions secret MYLIBRARY_DEBUG_KEYSTORE_B64 before the first build if possible. Never commit a keystore or credentials to this public repository. Keep a private backup. If a differently signed APK has already been installed, switching keys requires uninstalling and loses local library data.
+Published APKs now require the permanent My Library signing key stored in the private GitHub Actions secret `MYLIBRARY_DEBUG_KEYSTORE_B64`. CI verifies the keystore certificate and the finished APK certificate before publishing. Builds fail safely if the secret is absent or a different key is supplied; they never publish another randomly signed APK.
+
+The owner must add the original base64-encoded keystore to [Actions secrets](https://github.com/Bmay0000/Media-Player/settings/secrets/actions), retain a private offline backup, then run the Build Fire TV APK workflow. Never commit the private key, credentials, or a keystore to this public repository.
+
+Public certificate SHA-256: `2458e25052d3b8f02042c70ce21673e06cacb6dadada02b0b9225a27666dc481`.
+
+The application ID remains `com.mylibrary.tv`. Future version codes must increase and APKs must use this same certificate to preserve app data during installation. Older builds published before this change used ephemeral keys. Android cannot update those builds with the new certificate; a one-time uninstall/reinstall may be required. Back up app data first if the device permits ADB run-as. Uninstalling without a backup deletes the app's database, artwork and preferences but not its media files. USB permissions may need to be granted again after a migration. 
 
 ## Testing and attribution
 
