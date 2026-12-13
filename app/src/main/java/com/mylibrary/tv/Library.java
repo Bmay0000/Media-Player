@@ -57,14 +57,19 @@ final class Library extends SQLiteOpenHelper {
         SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
             // Mark absent only after a complete successful enumeration. Existing rows, progress and matches survive.
             ContentValues off=new ContentValues();off.put("available",0);d.update("files",off,"source=?",new String[]{s.id});int added=0;
-            for(Found f:found){boolean exists=false;try(Cursor c=d.rawQuery("SELECT uri FROM files WHERE uri=?",new String[]{f.uri})){exists=c.moveToFirst();}
+            for(Found f:found){boolean exists=false,unmatched=false;String oldKey="";try(Cursor c=d.rawQuery("SELECT f.match_key,COALESCE(m.tmdb,0),COALESCE(m.manual,0) FROM files f LEFT JOIN matches m ON f.match_key=m.key WHERE f.uri=?",new String[]{f.uri})){if(c.moveToFirst()){exists=true;oldKey=c.getString(0);unmatched=c.getInt(1)==0&&c.getInt(2)==0;}}
                 ContentValues v=new ContentValues();v.put("available",1);v.put("bytes",f.size);v.put("modified",f.modified);v.put("source",s.id);v.put("name",f.name);
-                if(exists){d.update("files",v,"uri=?",new String[]{f.uri});}else{ NameParser.Parsed p=NameParser.parse(f.name,f.parent,f.grand);v.put("uri",f.uri);v.put("match_key",p.key());v.put("title",p.title);v.put("year",p.year);v.put("tv",p.tv?1:0);v.put("season",p.season);v.put("episode",p.episode);v.put("added",System.currentTimeMillis());d.insertOrThrow("files",null,v);added++;}}
+                if(exists){if(unmatched){NameParser.Parsed p=NameParser.parse(f.name,f.parent,f.grand);v.put("match_key",p.key());v.put("title",p.title);v.put("year",p.year);v.put("tv",p.tv?1:0);v.put("season",p.season);v.put("episode",p.episode);if(!oldKey.equals(p.key())){try(Cursor fav=d.rawQuery("SELECT key FROM favorites WHERE key=?",new String[]{oldKey})){if(fav.moveToFirst()){ContentValues fv=new ContentValues();fv.put("key",p.key());d.insertWithOnConflict("favorites",null,fv,SQLiteDatabase.CONFLICT_IGNORE);}}}}d.update("files",v,"uri=?",new String[]{f.uri});}else{ NameParser.Parsed p=NameParser.parse(f.name,f.parent,f.grand);v.put("uri",f.uri);v.put("match_key",p.key());v.put("title",p.title);v.put("year",p.year);v.put("tv",p.tv?1:0);v.put("season",p.season);v.put("episode",p.episode);v.put("added",System.currentTimeMillis());d.insertOrThrow("files",null,v);added++;}}
             d.setTransactionSuccessful();status.update(found.size()+" files found · "+added+" new");
         }finally{d.endTransaction();}
     }
-    List<Item> pending(boolean retry){return titles("f.available=1 AND (m.key IS NULL"+(retry?" OR m.status!='matched'":"")+")",null,"f.added",0);}
-    void saveMatch(Item i,JSONObject obj,boolean manual)throws Exception{ContentValues v=new ContentValues();v.put("key",i.key);v.put("tmdb",obj.optInt("id"));v.put("title",obj.optString(i.tv?"name":"title",i.title));String date=obj.optString(i.tv?"first_air_date":"release_date","");v.put("year",date.length()>=4?date.substring(0,4):i.year);v.put("overview",obj.optString("overview"));v.put("poster",image(obj.optString("poster_path"),"w342"));v.put("backdrop",image(obj.optString("backdrop_path"),"w1280"));JSONArray g=obj.optJSONArray("genres");List<String> names=new ArrayList<>();if(g!=null)for(int x=0;x<g.length();x++)names.add(g.getJSONObject(x).optString("name"));v.put("genres",android.text.TextUtils.join(" • ",names));v.put("rating",obj.optDouble("vote_average",0)>0?String.format(Locale.US,"%.1f",obj.optDouble("vote_average")):"");v.put("status","matched");v.put("manual",manual?1:0);getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
+    List<Item> pending(boolean retry){List<Item> all=titles("f.available=1",null,"f.added",0);List<Item> out=new ArrayList<>();for(Item i:all)if(i.status.isEmpty()||retry&&(!i.status.equals("matched")||!validArt(i.poster)||!validArt(i.backdrop)))out.add(i);return out;}
+    boolean validArt(String p){return p!=null&&!p.isEmpty()&&new File(p).isFile()&&new File(p).length()>0;}
+    String safeImage(String path,String size){try{return image(path,size);}catch(Exception e){return "";}}
+    String alternativeArt(Item i,int id,String kind,String size){try{JSONObject data=api((i.tv?"tv/":"movie/")+id+"/images?include_image_language=en,null");JSONArray list=data.optJSONArray(kind);if(list!=null)for(int n=0;n<Math.min(3,list.length());n++){JSONObject img=list.optJSONObject(n);if(img==null)continue;String p=safeImage(img.optString("file_path"),size);if(!p.isEmpty())return p;}}catch(Exception ignored){}return "";}
+    String metadataSummary(){List<Item> all=titles("f.available=1",null,"f.added",0);int matched=0,art=0;for(Item i:all){if(i.tmdb>0)matched++;if(validArt(i.poster)||validArt(i.backdrop))art++;}return matched+"/"+all.size()+" matched · "+art+" with artwork";}
+
+    void saveMatch(Item i,JSONObject obj,boolean manual)throws Exception{ContentValues v=new ContentValues();v.put("key",i.key);v.put("tmdb",obj.optInt("id"));v.put("title",obj.optString(i.tv?"name":"title",i.title));String date=obj.optString(i.tv?"first_air_date":"release_date","");v.put("year",date.length()>=4?date.substring(0,4):i.year);v.put("overview",obj.optString("overview"));String poster=validArt(i.poster)&&i.tmdb==obj.optInt("id")?i.poster:safeImage(obj.optString("poster_path"),"w342");String backdrop=validArt(i.backdrop)&&i.tmdb==obj.optInt("id")?i.backdrop:safeImage(obj.optString("backdrop_path"),"w1280");if(poster.isEmpty())poster=alternativeArt(i,obj.optInt("id"),"posters","w342");if(backdrop.isEmpty())backdrop=alternativeArt(i,obj.optInt("id"),"backdrops","w1280");v.put("poster",poster);v.put("backdrop",backdrop);JSONArray g=obj.optJSONArray("genres");List<String> names=new ArrayList<>();if(g!=null)for(int x=0;x<g.length();x++)names.add(g.getJSONObject(x).optString("name"));v.put("genres",android.text.TextUtils.join(" • ",names));v.put("rating",obj.optDouble("vote_average",0)>0?String.format(Locale.US,"%.1f",obj.optDouble("vote_average")):"");v.put("status","matched");v.put("manual",manual?1:0);getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
     void unmatched(Item i){ContentValues v=new ContentValues();v.put("key",i.key);v.put("status","unmatched");getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
     static String normalizeCredential(String value){
         String s=value==null?"":value.trim();
@@ -104,8 +109,34 @@ final class Library extends SQLiteOpenHelper {
     }
     JSONObject testCredential(String token)throws Exception{return api("movie/550?language=en-US",token);}
     JSONArray search(Item i,String q,boolean useYear)throws Exception{return api("search/"+(i.tv?"tv":"movie")+"?include_adult=false&language=en-US&query="+URLEncoder.encode(q,"UTF-8")+(useYear&&!i.year.isEmpty()?"&"+(i.tv?"first_air_date_year":"year")+"="+i.year:"")).optJSONArray("results");}
-    void identify(Item i)throws Exception{JSONArray a=search(i,i.title,true);if((a==null||a.length()==0)&&!i.year.isEmpty())a=search(i,i.title,false);JSONObject best=null;int bestScore=0;boolean tie=false;if(a!=null)for(int n=0;n<Math.min(20,a.length());n++){JSONObject x=a.getJSONObject(n);String t=x.optString(i.tv?"name":"title"),o=x.optString(i.tv?"original_name":"original_title"),date=x.optString(i.tv?"first_air_date":"release_date");boolean exact=NameParser.norm(i.title).equals(NameParser.norm(t))||NameParser.norm(i.title).equals(NameParser.norm(o));int score=exact?100:0;if(!i.year.isEmpty()){if(date.startsWith(i.year))score+=30;else score-=50;}if(score>bestScore){best=x;bestScore=score;tie=false;}else if(score==bestScore&&score>=100)tie=true;}if(best==null||bestScore<100||tie){unmatched(i);return;}match(i,best.optInt("id"),false);}
-    void match(Item i,int id,boolean manual)throws Exception{JSONObject x=api((i.tv?"tv/":"movie/")+id+"?language=en-US");saveMatch(i,x,manual);}
+    void identify(Item i)throws Exception{
+        if(i.tmdb>0){match(i,i.tmdb,false);return;}
+        JSONObject best=null;int bestScore=0;boolean tie=false;Map<Integer,Integer> scores=new HashMap<>();
+        for(String q:NameParser.queries(i.title)){
+            if(q.trim().isEmpty())continue;
+            for(int pass=0;pass<(i.year.isEmpty()?1:2);pass++){
+                JSONArray a=search(i,q,pass==0);
+                if(a==null)continue;
+                for(int n=0;n<Math.min(20,a.length());n++){
+                    JSONObject x=a.getJSONObject(n);int id=x.optInt("id");if(id<=0)continue;
+                    String title=x.optString(i.tv?"name":"title"),original=x.optString(i.tv?"original_name":"original_title"),date=x.optString(i.tv?"first_air_date":"release_date");
+                    int sim=Math.max(NameParser.similarity(q,title),NameParser.similarity(q,original));if(sim<94)continue;
+                    int score=sim-(q.equals(i.title)?0:8);
+                    if(!i.year.isEmpty()){if(date.startsWith(i.year))score+=30;else continue;}
+                    if(scores.getOrDefault(id,0)>=score)continue;scores.put(id,score);
+                    if(score>bestScore){best=x;bestScore=score;tie=false;}else if(score==bestScore&&best!=null&&id!=best.optInt("id"))tie=true;
+                }
+                if(bestScore>=124&&!tie)break;
+            }
+            if(bestScore>=100&&!tie&&q.equals(i.title))break;
+        }
+        if(best==null||bestScore<86||tie){unmatched(i);return;}match(i,best.optInt("id"),false);
+    }
+    void match(Item i,int id,boolean manual)throws Exception{
+        JSONObject x=api((i.tv?"tv/":"movie/")+id+"?language=en-US");
+        boolean priorManual=false;try(Cursor c=getReadableDatabase().rawQuery("SELECT manual FROM matches WHERE key=?",new String[]{i.key})){priorManual=c.moveToFirst()&&c.getInt(0)!=0;}
+        saveMatch(i,x,manual||priorManual);
+    }
     String image(String path,String size)throws Exception{if(path==null||path.isEmpty()||path.equals("null")||!path.matches("/[A-Za-z0-9_.-]+"))return "";File dest=new File(artwork,size+"_"+path.substring(1));if(dest.isFile()&&dest.length()>0)return dest.getAbsolutePath();File tmp=new File(dest.getPath()+".tmp");HttpURLConnection c=(HttpURLConnection)new URL("https://image.tmdb.org/t/p/"+size+path).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(15000);try{int code=c.getResponseCode();if(code==404)return "";if(code!=200)throw new IOException("Artwork HTTP "+code);try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(tmp)){copy(in,out,16*1024*1024);}if(!tmp.renameTo(dest))throw new IOException("Cannot save artwork");return dest.getAbsolutePath();}finally{c.disconnect();tmp.delete();}}
     static void copy(InputStream in,OutputStream out,int max)throws IOException{byte[] b=new byte[8192];int n,total=0;while((n=in.read(b))!=-1){total+=n;if(total>max)throw new IOException("Response too large");out.write(b,0,n);}}
     void fetchSeasons(Status status)throws Exception{
@@ -113,7 +144,7 @@ final class Library extends SQLiteOpenHelper {
         for(Item i:query("f.tv=1 AND f.available=1 AND m.tmdb>0",null,"f.match_key,f.season",0)){if(i.season<0)continue;String key=i.tmdb+":"+i.season;wanted.computeIfAbsent(key,k->new HashSet<>()).add(i.episode);representative.put(key,i);}
         for(Map.Entry<String,Set<Integer>> entry:wanted.entrySet()){String key=entry.getKey();Item i=representative.get(key);JSONObject obj=seasonJson(key);boolean changed=obj==null;
             if(obj==null){status.update("Episodes · "+i.title+" S"+i.season);obj=api("tv/"+i.tmdb+"/season/"+i.season+"?language=en-US");}
-            JSONArray es=obj.optJSONArray("episodes");if(es!=null)for(int n=0;n<es.length();n++){JSONObject ep=es.getJSONObject(n);if(entry.getValue().contains(ep.optInt("episode_number"))&&!ep.has("local_still")){ep.put("local_still",image(ep.optString("still_path"),"w342"));changed=true;}}
+            JSONArray es=obj.optJSONArray("episodes");if(es!=null)for(int n=0;n<es.length();n++){JSONObject ep=es.getJSONObject(n);if(entry.getValue().contains(ep.optInt("episode_number"))&&!validArt(ep.optString("local_still"))){String still=safeImage(ep.optString("still_path"),"w342");if(!still.isEmpty()){ep.put("local_still",still);changed=true;}}}
             if(changed){ContentValues v=new ContentValues();v.put("key",key);v.put("json",obj.toString());getWritableDatabase().insertWithOnConflict("seasons",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
         }
     }
