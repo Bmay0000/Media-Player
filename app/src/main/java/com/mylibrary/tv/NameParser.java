@@ -6,7 +6,7 @@ final class NameParser {
     static final Pattern YEAR=Pattern.compile("(?<!\\d)(19\\d{2}|20\\d{2})(?!\\d)");
     static final Pattern SEASON=Pattern.compile("(?i)^(?:season|series|s)[ ._-]*(\\d{1,2})$");
     static final Pattern EPONLY=Pattern.compile("(?i)^(?:episode|ep|e)[ ._-]*(\\d{1,3})(?:\\b|_)");
-    static final Pattern JUNK=Pattern.compile("(?i)(?:^|[ ._\\-\\[(])(?:480p|576p|720p|1080[pi]|2160p|4320p|4k|uhd|bluray|blu-ray|bdrip|brrip|web[ ._-]?dl|webrip|hdtv|dvdrip|x26[45]|h[ .]?26[45]|hevc|av1|hdr10\\+?|hdr|dv|remux|proper|repack|aac|dts|ddp[0-9]*|dd[0-9]*|10bit|8bit|amzn|nf|dsnp|hmax|atvp|criterion|extended|unrated|directors[ ._-]*cut|theatrical[ ._-]*cut|dual[ ._-]*audio|multi[ ._-]*audio)(?=$|[ ._\\-\\])])");
+    static final Pattern JUNK=Pattern.compile("(?i)(?:^|[ ._\\-\\[(])(?:480p|576p|720p|1080[pi]|2160p|4320p|4k|uhd|bluray|blu-ray|bdrip|brrip|web[ ._-]?dl|webrip|hdtv|dvdrip|x26[45]|h[ .]?26[45]|hevc|av1|hdr10\\+?|hdr|dv|remux|proper|repack|aac|dts|ddp[0-9]*|dd[0-9]*|10bit|8bit|amzn|nf|dsnp|hmax|atvp|criterion|ultimate[ ._-]*(?:cut|edition)|extended|unrated|directors[ ._-]*cut|theatrical[ ._-]*cut|dual[ ._-]*audio|multi[ ._-]*audio)(?=$|[ ._\\-\\])])");
     static boolean video(String n){return n.toLowerCase(Locale.ROOT).matches(".*\\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg|wmv|flv|3gp)$")&&!n.toLowerCase(Locale.ROOT).matches(".*(?:^|[ ._-])(?:sample|trailer)(?:[ ._-]).*");}
     static String clean(String s){return s.replaceAll("[._]+"," ").replaceAll("[()\\[\\]]"," ").replaceAll("\\s+"," ").replaceAll("^[ -]+|[ -]+$","").trim();}
     static String norm(String s){return s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+"," ").trim();}

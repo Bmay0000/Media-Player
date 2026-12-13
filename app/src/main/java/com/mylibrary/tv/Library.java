@@ -118,26 +118,31 @@ final class Library extends SQLiteOpenHelper {
         int a=first.optInt("vote_count"),b=second.optInt("vote_count");
         return a>=100&&a>=Math.max(1,b)*3L&&prominence(first)-prominence(second)>=1.0;
     }
+    JSONArray alternateTitles(Item i,int id)throws Exception{
+        JSONObject data=api((i.tv?"tv/":"movie/")+id+"/alternative_titles");
+        JSONArray a=data.optJSONArray(i.tv?"results":"titles");return a==null?new JSONArray():a;
+    }
     void identify(Item i)throws Exception{
         lastArtIssue="";lastMatchIssue="";
         if(i.tmdb>0){match(i,i.tmdb,false);return;}
         Map<Integer,Candidate> candidates=new HashMap<>();
-        int queries=0;
-        for(String q:NameParser.queries(i.title)){
-            if(q.trim().isEmpty()||++queries>5)continue;
+        Map<Integer,JSONObject> alternatives=new LinkedHashMap<>();
+        int queries=0;StringBuilder trace=new StringBuilder();
+        for(String q:TitleMatcher.queries(i.title)){
+            if(q.trim().isEmpty()||++queries>6)continue;
             boolean strong=false;
             for(int pass=0;pass<(i.year.isEmpty()?1:2);pass++){
                 JSONArray results=search(i,q,pass==0);
                 if(results==null)continue;
-                for(int n=0;n<Math.min(40,results.length());n++){
+                if(trace.length()<220){trace.append(q).append(": ");for(int n=0;n<Math.min(2,results.length());n++){JSONObject x=results.optJSONObject(n);if(x!=null)trace.append(x.optString(i.tv?"name":"title")).append("; ");}}
+                for(int n=0;n<Math.min(20,results.length());n++){
                     JSONObject x=results.getJSONObject(n);int id=x.optInt("id");if(id<=0)continue;
                     String title=x.optString(i.tv?"name":"title"),original=x.optString(i.tv?"original_name":"original_title"),date=x.optString(i.tv?"first_air_date":"release_date");
-                    int sim=Math.max(NameParser.approximate(i.title,title),NameParser.approximate(i.title,original));
-                    // Regional suffixes are common in series filenames; allow only exact cleaned matches.
-                    if(sim==0&&i.tv&&i.title.matches("(?i).*\\s+(US|UK|AU|CA|NZ)$"))sim=Math.max(NameParser.similarity(q,title),NameParser.similarity(q,original))-5;
-                    if(sim<80)continue;
                     if(!i.year.isEmpty()&&!date.startsWith(i.year))continue;
-                    if(sim<94&&x.optInt("vote_count")<25)continue;
+                    int sim=Math.max(TitleMatcher.score(i.title,title),TitleMatcher.score(i.title,original));
+                    if(sim==0&&i.tv&&i.title.matches("(?i).*\\s+(US|UK|AU|CA|NZ)$"))sim=Math.max(NameParser.similarity(q,title),NameParser.similarity(q,original))-5;
+                    if(n<4&&x.optInt("vote_count")>=10)alternatives.putIfAbsent(id,x);
+                    if(sim<80||sim<94&&x.optInt("vote_count")<25)continue;
                     int score=sim+(!i.year.isEmpty()?30:0);
                     Candidate prev=candidates.get(id);if(prev==null||prev.score<score)candidates.put(id,new Candidate(x,score));
                     if(sim>=94)strong=true;
@@ -146,15 +151,27 @@ final class Library extends SQLiteOpenHelper {
             }
             if(strong)break;
         }
+        // TMDB's alternative title endpoint supplies regional and franchise names
+        // not present in the primary title returned by search.
+        if(candidates.isEmpty()){
+            List<JSONObject> likely=new ArrayList<>(alternatives.values());
+            likely.sort((x,y)->Double.compare(prominence(y),prominence(x)));
+            for(int n=0;n<Math.min(5,likely.size());n++){
+                JSONObject x=likely.get(n);int id=x.optInt("id");
+                try{JSONArray names=alternateTitles(i,id);int sim=0;
+                    for(int j=0;j<names.length();j++){JSONObject alt=names.optJSONObject(j);if(alt!=null)sim=Math.max(sim,TitleMatcher.score(i.title,alt.optString("title")));}
+                    if(sim>=94)candidates.put(id,new Candidate(x,sim-2+(!i.year.isEmpty()?30:0)));
+                }catch(IOException ex){String msg=ex.getMessage();if(msg!=null&&(msg.startsWith("TMDB HTTP 401")||msg.startsWith("TMDB HTTP 403")||msg.startsWith("TMDB HTTP 429")))throw ex;}
+            }
+        }
         List<Candidate> ranked=new ArrayList<>(candidates.values());
         ranked.sort((x,y)->{int c=Integer.compare(y.score,x.score);return c!=0?c:Double.compare(prominence(y.data),prominence(x.data));});
-        if(ranked.isEmpty()){lastMatchIssue="No sufficiently close search result";unmatched(i);return;}
+        if(ranked.isEmpty()){lastMatchIssue="No sufficiently close result. Search: "+trace;unmatched(i);return;}
         Candidate best=ranked.get(0);
         int baseScore=best.score-(i.year.isEmpty()?0:30);
         boolean uncertain=baseScore<94;
         if(ranked.size()>1){Candidate second=ranked.get(1);
             if(best.score==second.score&&!clearlyDominant(best.data,second.data))uncertain=true;
-            // Two similarly named obscure titles remain unresolved rather than guessing.
             if(baseScore<94&&second.score>=best.score-2&&!clearlyDominant(best.data,second.data)){lastMatchIssue="Competing partial matches";unmatched(i);return;}
         }
         matchInternal(i,best.data.optInt("id"),false,uncertain);
