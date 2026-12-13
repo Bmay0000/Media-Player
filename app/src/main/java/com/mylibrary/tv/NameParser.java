@@ -13,8 +13,9 @@ final class NameParser {
     static String comparable(String s){return java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT).replace("&"," and ").replaceAll("['’]","").replaceAll("[^\\p{L}\\p{N}]+"," ").trim();}
     static String compact(String s){return comparable(s).replace(" ","");}
     static String withoutArticle(String s){return comparable(s).replaceFirst("^(?:the|a|an) ","").replaceFirst(",? (?:the|a|an)$","");}
-    static java.util.List<String> queries(String title){java.util.LinkedHashSet<String> q=new java.util.LinkedHashSet<>();q.add(title);String stripped=title.replaceFirst("(?i)\\s+(?:US|UK|AU|CA|NZ)$","").trim();if(!stripped.isEmpty())q.add(stripped);String article=title.replaceFirst("(?i)^(.+),\\s*(The|A|An)$","$2 $1");q.add(article);q.add(title.replace('&',' ').replaceAll("\\s+"," ").trim());return new java.util.ArrayList<>(q);}
-    static int similarity(String input,String candidate){String x=comparable(input),y=comparable(candidate);if(x.isEmpty()||y.isEmpty())return 0;if(x.equals(y))return 100;if(compact(x).equals(compact(y)))return 97;if(withoutArticle(x).equals(withoutArticle(y)))return 94;return 0;}
+    static java.util.List<String> queries(String title){java.util.LinkedHashSet<String> q=new java.util.LinkedHashSet<>();q.add(title);String stripped=title.replaceFirst("(?i)\\s+(?:US|UK|AU|CA|NZ)$","").trim();if(!stripped.isEmpty())q.add(stripped);q.add(wordsToNumbers(title));String article=title.replaceFirst("(?i)^(.+),\\s*(The|A|An)$","$2 $1");q.add(article);q.add(title.replace('&',' ').replaceAll("\\s+"," ").trim());return new java.util.ArrayList<>(q);}
+    static String wordsToNumbers(String s){String out=comparable(s);String[] words={"zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"};for(int i=0;i<words.length;i++)out=out.replaceAll("\\b"+words[i]+"\\b",String.valueOf(i<20?i:20+(i-20)*10));return out;}
+    static int similarity(String input,String candidate){String x=comparable(input),y=comparable(candidate);if(x.isEmpty()||y.isEmpty())return 0;if(x.equals(y))return 100;if(compact(x).equals(compact(y)))return 97;if(withoutArticle(x).equals(withoutArticle(y)))return 94;if(wordsToNumbers(x).equals(wordsToNumbers(y)))return 96;return 0;}
     static final class Parsed {
         String title, year; int season, episode; boolean tv;
         String key(){return (tv?"tv:":"movie:")+norm(title)+":"+year;}
@@ -31,7 +32,7 @@ final class NameParser {
         if(title==null)title="";
         if(!p.tv && title.matches("(?i)^(?:movie|video|feature|main|title[ ._-]*\\d+|\\d{1,3})$") && parent!=null&&!parent.isEmpty()&&!parent.matches("(?i)movies?|videos?|films?"))title=parent;
         Matcher junk=JUNK.matcher(title);if(junk.find())title=title.substring(0,junk.start());
-        Matcher y=YEAR.matcher(title);int yearStart=-1;while(y.find()){if(y.start()>0){p.year=y.group(1);yearStart=y.start();}}if(yearStart>0)title=title.substring(0,yearStart);
+        Matcher y=YEAR.matcher(title);int yearStart=-1;while(y.find()){if(y.start()>0&&title.substring(y.end()).trim().matches("[)\\] -]*")){p.year=y.group(1);yearStart=y.start();}}if(yearStart>0)title=title.substring(0,yearStart);
         p.title=clean(title).replaceFirst("(?i)\\s+(?:\\[?imdb[- ]?tt\\d+\\]?|\\[?tmdb[- ]?\\d+\\]?)$","").trim();if(p.title.isEmpty())p.title=clean(base);return p;
     }
 }
