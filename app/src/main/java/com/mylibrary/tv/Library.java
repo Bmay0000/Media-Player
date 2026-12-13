@@ -66,8 +66,43 @@ final class Library extends SQLiteOpenHelper {
     List<Item> pending(boolean retry){return titles("f.available=1 AND (m.key IS NULL"+(retry?" OR m.status!='matched'":"")+")",null,"f.added",0);}
     void saveMatch(Item i,JSONObject obj,boolean manual)throws Exception{ContentValues v=new ContentValues();v.put("key",i.key);v.put("tmdb",obj.optInt("id"));v.put("title",obj.optString(i.tv?"name":"title",i.title));String date=obj.optString(i.tv?"first_air_date":"release_date","");v.put("year",date.length()>=4?date.substring(0,4):i.year);v.put("overview",obj.optString("overview"));v.put("poster",image(obj.optString("poster_path"),"w342"));v.put("backdrop",image(obj.optString("backdrop_path"),"w1280"));JSONArray g=obj.optJSONArray("genres");List<String> names=new ArrayList<>();if(g!=null)for(int x=0;x<g.length();x++)names.add(g.getJSONObject(x).optString("name"));v.put("genres",android.text.TextUtils.join(" • ",names));v.put("rating",obj.optDouble("vote_average",0)>0?String.format(Locale.US,"%.1f",obj.optDouble("vote_average")):"");v.put("status","matched");v.put("manual",manual?1:0);getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
     void unmatched(Item i){ContentValues v=new ContentValues();v.put("key",i.key);v.put("status","unmatched");getWritableDatabase().insertWithOnConflict("matches",null,v,SQLiteDatabase.CONFLICT_IGNORE);}
-    String token(){return ctx.getSharedPreferences("settings",0).getString("tmdb","");}
-    JSONObject api(String path)throws Exception{String token=token();if(token.isEmpty())throw new IOException("TMDB key missing");String url="https://api.themoviedb.org/3/"+path;boolean bearer=token.length()>40;if(!bearer)url+=(url.contains("?")?"&":"?")+"api_key="+URLEncoder.encode(token,"UTF-8");HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(15000);if(bearer)c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/json");try{int code=c.getResponseCode();if(code!=200)throw new IOException("TMDB HTTP "+code);try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){copy(in,out,8*1024*1024);return new JSONObject(out.toString("UTF-8"));}}finally{c.disconnect();}}
+    static String normalizeCredential(String value){
+        String s=value==null?"":value.trim();
+        if(s.regionMatches(true,0,"Bearer ",0,7))s=s.substring(7);
+        if(s.regionMatches(true,0,"api_key=",0,8))s=s.substring(8);
+        return s.replaceAll("[\\s\\p{Z}\\u200B\\uFEFF]+","");
+    }
+    static String credentialType(String s){
+        if(s.matches("[0-9a-fA-F]{32}"))return "v3 API key";
+        if(s.matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"))return "read access token";
+        return "unrecognized";
+    }
+    String token(){return normalizeCredential(ctx.getSharedPreferences("settings",0).getString("tmdb",""));}
+    JSONObject api(String path)throws Exception{return api(path,token());}
+    JSONObject api(String path,String supplied)throws Exception{
+        String token=normalizeCredential(supplied),type=credentialType(token);
+        if(token.isEmpty())throw new IOException("TMDB credential missing");
+        if(type.equals("unrecognized"))throw new IOException("Invalid credential format ("+token.length()+" characters). Expected a 32-character API key or a read access token.");
+        String url="https://api.themoviedb.org/3/"+path;
+        boolean bearer=type.equals("read access token");
+        if(!bearer)url+=(url.contains("?")?"&":"?")+"api_key="+URLEncoder.encode(token,"UTF-8");
+        HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+        c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);
+        if(bearer)c.setRequestProperty("Authorization","Bearer "+token);
+        c.setRequestProperty("Accept","application/json");
+        try{
+            int code=c.getResponseCode();
+            if(code!=200){
+                int tmdbStatus=0;
+                try(InputStream err=c.getErrorStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    if(err!=null){copy(err,out,16384);tmdbStatus=new JSONObject(out.toString("UTF-8")).optInt("status_code");}
+                }catch(Exception ignored){}
+                throw new IOException("TMDB HTTP "+code+" ("+type+", "+token.length()+" characters"+(tmdbStatus==0?"":", TMDB status "+tmdbStatus)+")"+(code==401?". Check the saved credential or try the read access token.":""));
+            }
+            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){copy(in,out,8*1024*1024);return new JSONObject(out.toString("UTF-8"));}
+        }finally{c.disconnect();}
+    }
+    JSONObject testCredential(String token)throws Exception{return api("movie/550?language=en-US",token);}
     JSONArray search(Item i,String q,boolean useYear)throws Exception{return api("search/"+(i.tv?"tv":"movie")+"?include_adult=false&language=en-US&query="+URLEncoder.encode(q,"UTF-8")+(useYear&&!i.year.isEmpty()?"&"+(i.tv?"first_air_date_year":"year")+"="+i.year:"")).optJSONArray("results");}
     void identify(Item i)throws Exception{JSONArray a=search(i,i.title,true);if((a==null||a.length()==0)&&!i.year.isEmpty())a=search(i,i.title,false);JSONObject best=null;int bestScore=0;boolean tie=false;if(a!=null)for(int n=0;n<Math.min(20,a.length());n++){JSONObject x=a.getJSONObject(n);String t=x.optString(i.tv?"name":"title"),o=x.optString(i.tv?"original_name":"original_title"),date=x.optString(i.tv?"first_air_date":"release_date");boolean exact=NameParser.norm(i.title).equals(NameParser.norm(t))||NameParser.norm(i.title).equals(NameParser.norm(o));int score=exact?100:0;if(!i.year.isEmpty()){if(date.startsWith(i.year))score+=30;else score-=50;}if(score>bestScore){best=x;bestScore=score;tie=false;}else if(score==bestScore&&score>=100)tie=true;}if(best==null||bestScore<100||tie){unmatched(i);return;}match(i,best.optInt("id"),false);}
     void match(Item i,int id,boolean manual)throws Exception{JSONObject x=api((i.tv?"tv/":"movie/")+id+"?language=en-US");saveMatch(i,x,manual);}
