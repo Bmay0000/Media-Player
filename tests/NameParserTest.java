@@ -1,0 +1,5 @@
+package com.mylibrary.tv;
+public class NameParserTest {
+ static void check(String f,String parent,String grand,String title,String year,int s,int e){NameParser.Parsed p=NameParser.parse(f,parent,grand);if(!p.title.equals(title)||!p.year.equals(year)||p.season!=s||p.episode!=e)throw new AssertionError(f+" -> "+p.title+"/"+p.year+"/"+p.season+"/"+p.episode);}
+ public static void main(String[] args){check("Interstellar.2014.2160p.BluRay.x265.HDR.mkv","Movies","","Interstellar","2014",-1,-1);check("Breaking.Bad.S01E02.mkv","Breaking Bad","","Breaking Bad","",1,2);check("The.Office.US.2x03.1080p.mp4","TV","","The Office US","",2,3);check("Episode 04.mkv","Season 2","The Bear","The Bear","",2,4);check("S01E01.mkv","Season 1","Severance","Severance","",1,1);check("1917.2019.mkv","Movies","","1917","2019",-1,-1);check("2001.A.Space.Odyssey.1968.mkv","Movies","","2001 A Space Odyssey","1968",-1,-1);if(NameParser.video("movie.sample.mkv")||!NameParser.video("MOVIE.MKV"))throw new AssertionError();System.out.println("8 parser checks passed");}
+}
