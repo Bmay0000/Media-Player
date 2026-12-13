@@ -38,9 +38,22 @@ final class Library extends SQLiteOpenHelper {
     interface Status {void update(String s);}
     void walkRaw(File dir,String parent,String grand,List<Found> out,Set<String>visited,int depth)throws IOException{if(depth>40)return;if(!visited.add(dir.getCanonicalPath()))return;File[] fs=dir.listFiles();if(fs==null)throw new IOException("Cannot read "+dir);for(File f:fs){if(f.getName().startsWith("."))continue;if(f.isDirectory()){if(!f.getCanonicalPath().equals(f.getAbsolutePath()))continue;walkRaw(f,f.getName(),parent,out,visited,depth+1);}else if(NameParser.video(f.getName()))out.add(new Found(Uri.fromFile(f).toString(),f.getName(),parent,grand,f.length(),f.lastModified()));}}
     void walkTree(Uri tree,String id,String parent,String grand,List<Found>out,Set<String>visited,int depth)throws IOException{if(depth>40||!visited.add(id))return;Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);String[] cols={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED};try(Cursor c=ctx.getContentResolver().query(children,cols,null,null,null)){if(c==null)throw new IOException("Storage provider returned no directory listing");while(c.moveToNext()){String child=c.getString(0),name=c.getString(1);if(name==null||name.startsWith("."))continue;if(DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))walkTree(tree,child,name,parent,out,visited,depth+1);else if(NameParser.video(name))out.add(new Found(DocumentsContract.buildDocumentUriUsingTree(tree,child).toString(),name,parent,grand,c.getLong(3),c.getLong(4)));}}}
+    void walkMedia(String volume,List<Found> out)throws IOException{
+        if(android.os.Build.VERSION.SDK_INT>=29&&!android.provider.MediaStore.getExternalVolumeNames(ctx).contains(volume))throw new IOException("Media volume is not mounted");
+        Uri base=android.provider.MediaStore.Video.Media.getContentUri(volume);
+        String pathColumn=android.os.Build.VERSION.SDK_INT>=29?"relative_path":"_data";
+        String[] columns={"_id","_display_name","_size","date_modified",pathColumn};
+        try(Cursor c=ctx.getContentResolver().query(base,columns,null,null,null)){
+            if(c==null)throw new IOException("Video index is unavailable");
+            while(c.moveToNext()){String name=c.getString(1);if(name==null||!NameParser.video(name))continue;String path=c.getString(4);String parent="",grand="";
+                if(path!=null&&!path.isEmpty()){File f=new File(path);File folder=android.os.Build.VERSION.SDK_INT>=29?f:f.getParentFile();if(folder!=null){parent=folder.getName();if(folder.getParentFile()!=null)grand=folder.getParentFile().getName();}}
+                out.add(new Found(ContentUris.withAppendedId(base,c.getLong(0)).toString(),name,parent,grand,c.getLong(2),c.getLong(3)*1000L));
+            }
+        }
+    }
     void scan(Source s,Status status)throws Exception{
         status.update("Checking "+s.label+"…");List<Found> found=new ArrayList<>();
-        if(s.kind.equals("raw")){File root=new File(s.id);walkRaw(root,root.getName(),root.getParentFile()==null?"":root.getParentFile().getName(),found,new HashSet<>(),0);}else{Uri tree=Uri.parse(s.id);walkTree(tree,DocumentsContract.getTreeDocumentId(tree),s.label,"",found,new HashSet<>(),0);}
+        if(s.kind.equals("raw")){File root=new File(s.id);walkRaw(root,root.getName(),root.getParentFile()==null?"":root.getParentFile().getName(),found,new HashSet<>(),0);}else if(s.kind.equals("media")){walkMedia(s.id.substring("mediastore:".length()),found);}else{Uri tree=Uri.parse(s.id);walkTree(tree,DocumentsContract.getTreeDocumentId(tree),s.label,"",found,new HashSet<>(),0);}
         SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
             // Mark absent only after a complete successful enumeration. Existing rows, progress and matches survive.
             ContentValues off=new ContentValues();off.put("available",0);d.update("files",off,"source=?",new String[]{s.id});int added=0;
