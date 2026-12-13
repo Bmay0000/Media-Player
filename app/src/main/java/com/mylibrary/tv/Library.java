@@ -122,6 +122,34 @@ final class Library extends SQLiteOpenHelper {
         JSONObject data=api((i.tv?"tv/":"movie/")+id+"/alternative_titles");
         JSONArray a=data.optJSONArray(i.tv?"results":"titles");return a==null?new JSONArray():a;
     }
+    final Map<String,JSONArray> collectionCache=new HashMap<>();
+    JSONObject collectionMatch(Item i)throws Exception{
+        if(i.tv)return null;
+        TitleMatcher.Numbered number=TitleMatcher.numbered(i.title);
+        if(number==null)return null;
+        JSONArray results=api("search/collection?language=en-US&query="+URLEncoder.encode(number.root,"UTF-8")).optJSONArray("results");
+        if(results==null)return null;
+        JSONObject best=null;int score=0;boolean tie=false;
+        for(int n=0;n<Math.min(20,results.length());n++){
+            JSONObject r=results.optJSONObject(n);if(r==null)continue;
+            int s=TitleMatcher.collectionScore(number.root,r.optString("name"));
+            if(s>score){score=s;best=r;tie=false;}else if(s>0&&s==score)tie=true;
+        }
+        if(best==null||score<85||tie)return null;
+        int id=best.optInt("id");if(id<=0)return null;
+        String key=String.valueOf(id);
+        JSONArray parts=collectionCache.get(key);
+        if(parts==null){parts=api("collection/"+id+"?language=en-US").optJSONArray("parts");if(parts!=null)collectionCache.put(key,parts);}
+        if(parts==null)return null;
+        List<JSONObject> sorted=new ArrayList<>();
+        for(int n=0;n<parts.length();n++){JSONObject x=parts.optJSONObject(n);if(x!=null&&x.optInt("id")>0&&x.optString("release_date").matches("\\d{4}-\\d{2}-\\d{2}"))sorted.add(x);}
+        sorted.sort(Comparator.comparing(x->x.optString("release_date")));
+        if(number.index>sorted.size())return null;
+        JSONObject chosen=sorted.get(number.index-1);
+        if(!i.year.isEmpty()&&!chosen.optString("release_date").startsWith(i.year))return null;
+        // Chronological numbering can include spin-offs, so this is always reviewable.
+        return chosen;
+    }
     void identify(Item i)throws Exception{
         lastArtIssue="";lastMatchIssue="";
         if(i.tmdb>0){match(i,i.tmdb,false);return;}
@@ -166,6 +194,10 @@ final class Library extends SQLiteOpenHelper {
         }
         List<Candidate> ranked=new ArrayList<>(candidates.values());
         ranked.sort((x,y)->{int c=Integer.compare(y.score,x.score);return c!=0?c:Double.compare(prominence(y.data),prominence(x.data));});
+        if(ranked.isEmpty()||ranked.get(0).score-(i.year.isEmpty()?0:30)<94){
+            JSONObject sequel=collectionMatch(i);
+            if(sequel!=null){matchInternal(i,sequel.optInt("id"),false,true);lastMatchIssue="Suggested franchise match: "+sequel.optString("title");return;}
+        }
         if(ranked.isEmpty()){lastMatchIssue="No sufficiently close result. Search: "+trace;unmatched(i);return;}
         Candidate best=ranked.get(0);
         int baseScore=best.score-(i.year.isEmpty()?0:30);
